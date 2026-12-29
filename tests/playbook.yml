@@ -1,0 +1,32 @@
+---
+- name: Install and configure ocserv
+  hosts: vpn
+  gather_facts: true
+
+  vars:
+    ocserv_cert_san_dns: localhost
+    ocserv_cert_san_ips: []
+
+    ocserv_ipv4_network: "192.168.141.0"
+    ocserv_ipv4_netmask: "255.255.255.0"
+    ocserv_nat_enabled: true
+    ocserv_nat_out_interface: ens3
+
+    ocserv_camouflage_secret: "uzakte2net3ua5au4"
+
+    ocserv_passwd_users:
+      - name: user1-full
+        group: full
+        password: "use_vault_luke1"
+      - name: user2-full
+        group: full
+        password: "use_vault_luke2"
+      - name: user3-blocked
+        group: blocked
+        password: "use_vault_luke3"
+
+  tasks:
+    - ansible.builtin.import_role:
+        name: "{{ playbook_dir | dirname }}"
+      tags:
+        - ocserv

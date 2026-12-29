@@ -1,0 +1,25 @@
+# Ansible
+*.retry
+.ansible/
+.ansible-tmp/
+.cache/
+.molecule/
+
+# Vault / secrets (local)
+.vault_pass
+vault.yml
+*_vault.yml
+secrets.yml
+
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+
+# Editor / OS
+.idea/
+.vscode/
+*.swp
+*~
+.DS_Store

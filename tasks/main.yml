@@ -1,0 +1,203 @@
+---
+- name: Install build dependencies
+  ansible.builtin.apt:
+    name: "{{ ocserv_build_packages }}"
+    state: present
+    update_cache: true
+
+- name: Install runtime packages
+  ansible.builtin.apt:
+    name: "{{ ocserv_runtime_packages }}"
+    state: present
+
+- name: Download ocserv source
+  ansible.builtin.get_url:
+    url: "{{ ocserv_download_url }}"
+    dest: "/opt/ocserv-{{ ocserv_version }}.tar.xz"
+    mode: "0644"
+
+- name: Unarchive ocserv source
+  ansible.builtin.unarchive:
+    src: "/opt/ocserv-{{ ocserv_version }}.tar.xz"
+    dest: /opt
+    remote_src: true
+    creates: "{{ ocserv_build_dir }}/configure"
+
+- name: Configure ocserv build
+  ansible.builtin.command:
+    cmd: "./configure --prefix={{ ocserv_install_prefix }} {{ ocserv_configure_extra_opts }}"
+    chdir: "{{ ocserv_build_dir }}"
+  args:
+    creates: "{{ ocserv_build_dir }}/Makefile"
+
+- name: Build and install ocserv
+  ansible.builtin.shell: make -j"$(nproc)" && make install && touch "{{ ocserv_build_dir }}/.ansible-installed"
+  args:
+    chdir: "{{ ocserv_build_dir }}"
+    creates: "{{ ocserv_build_dir }}/.ansible-installed"
+  notify: Restart ocserv
+
+- name: Create ocserv system user
+  ansible.builtin.user:
+    name: ocserv
+    system: true
+    create_home: false
+    shell: /usr/sbin/nologin
+
+- name: Create ocserv config directories
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+  loop:
+    - /etc/ocserv
+    - /etc/ocserv/config-per-group
+
+- name: Install supplementary ocserv files from source tree
+  ansible.builtin.copy:
+    src: "{{ ocserv_build_dir }}/doc/{{ item.src }}"
+    dest: "/etc/ocserv/{{ item.dest }}"
+    remote_src: true
+    owner: root
+    group: root
+    mode: "{{ item.mode }}"
+  loop:
+    - { src: sample.otp, dest: sample.otp, mode: "0644" }
+    - { src: profile.xml, dest: profile.xml, mode: "0644" }
+
+- name: Install ocserv systemd unit
+  ansible.builtin.copy:
+    src: "{{ ocserv_build_dir }}/doc/systemd/standalone/ocserv.service"
+    dest: /lib/systemd/system/ocserv.service
+    remote_src: true
+    owner: root
+    group: root
+    mode: "0644"
+  notify:
+    - Reload systemd
+    - Restart ocserv
+
+- name: Install PAM configuration
+  ansible.builtin.template:
+    src: pam.d/ocserv.j2
+    dest: /etc/pam.d/ocserv
+    owner: root
+    group: root
+    mode: "0644"
+
+- name: Generate self-signed TLS certificate
+  when: ocserv_generate_self_signed_cert
+  block:
+    - name: Build SAN extension list
+      ansible.builtin.set_fact:
+        _ocserv_cert_san: >-
+          {{
+            ['DNS:' ~ ocserv_cert_san_dns]
+            + (
+                ocserv_cert_san_ips | default([ansible_default_ipv4.address], true)
+                | map('regex_replace', '^', 'IP:') | list
+              )
+          }}
+
+    - name: Create certificate and key
+      ansible.builtin.command:
+        argv:
+          - openssl
+          - req
+          - -x509
+          - -newkey
+          - rsa:4096
+          - -sha256
+          - -days
+          - "{{ ocserv_cert_valid_days }}"
+          - -noenc
+          - -keyout
+          - "{{ ocserv_key_path }}"
+          - -out
+          - "{{ ocserv_cert_path }}"
+          - -subj
+          - "/CN={{ ocserv_cert_subject_cn }}"
+          - -addext
+          - "subjectAltName={{ _ocserv_cert_san | join(',') }}"
+        creates: "{{ ocserv_cert_path }}"
+      notify: Restart ocserv
+
+    - name: Set certificate file permissions
+      ansible.builtin.file:
+        path: "{{ item.path }}"
+        owner: root
+        group: root
+        mode: "{{ item.mode }}"
+      loop:
+        - { path: "{{ ocserv_cert_path }}", mode: "0644" }
+        - { path: "{{ ocserv_key_path }}", mode: "0600" }
+
+- name: Deploy ocserv.conf
+  ansible.builtin.template:
+    src: ocserv.conf.j2
+    dest: /etc/ocserv/ocserv.conf
+    owner: root
+    group: root
+    mode: "0644"
+  notify: Restart ocserv
+
+- name: Deploy config-per-group files
+  ansible.builtin.template:
+    src: "config-per-group/{{ item }}"
+    dest: "/etc/ocserv/config-per-group/{{ item }}"
+    owner: root
+    group: root
+    mode: "0644"
+  loop: >-
+    {{
+      lookup('ansible.builtin.fileglob', role_path ~ '/templates/config-per-group/*', wantlist=True)
+      | map('basename') | list
+    }}
+  loop_control:
+    label: "{{ item }}"
+  notify: Restart ocserv
+
+- name: Apply sysctl settings
+  ansible.builtin.sysctl:
+    name: "{{ item.key }}"
+    value: "{{ item.value }}"
+    sysctl_file: /etc/sysctl.conf
+    reload: true
+  loop: "{{ ocserv_sysctl | dict2items }}"
+
+- name: Enable IPv4 NAT for VPN clients
+  when: ocserv_nat_enabled
+  block:
+    - name: MASQUERADE VPN subnet
+      ansible.builtin.iptables:
+        table: nat
+        chain: POSTROUTING
+        source: "{{ ocserv_nat_source_network }}"
+        out_interface: "{{ ocserv_nat_out_interface }}"
+        jump: MASQUERADE
+        comment: ocserv vpn
+      notify: Save iptables
+
+- name: Manage VPN users in ocpasswd
+  when: ocserv_passwd_users | length > 0
+  ansible.builtin.command:
+    argv:
+      - ocpasswd
+      - -c
+      - /etc/ocserv/ocpasswd
+      - -g
+      - "{{ item.group }}"
+      - "{{ item.name }}"
+    stdin: "{{ item.password }}\n{{ item.password }}\n"
+  loop: "{{ ocserv_passwd_users }}"
+  no_log: true
+  changed_when: true
+
+- name: Enable and start ocserv
+  ansible.builtin.systemd:
+    name: ocserv.service
+    enabled: "{{ ocserv_service_enabled }}"
+    state: "{{ ocserv_service_state }}"
+    daemon_reload: true

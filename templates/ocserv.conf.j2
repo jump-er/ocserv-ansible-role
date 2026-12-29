@@ -1,0 +1,58 @@
+# Managed by Ansible
+
+auth = "plain[passwd=/etc/ocserv/ocpasswd]"
+tcp-port = {{ ocserv_tcp_port }}
+udp-port = {{ ocserv_udp_port }}
+
+run-as-user = ocserv
+run-as-group = ocserv
+socket-file = /var/run/ocserv-socket
+
+server-cert = {{ ocserv_cert_path }}
+server-key = {{ ocserv_key_path }}
+
+isolate-workers = true
+max-clients = {{ ocserv_max_clients }}
+max-same-clients = {{ ocserv_max_same_clients }}
+rate-limit-ms = 100
+server-stats-reset-time = 604800
+keepalive = 32400
+dpd = 90
+mobile-dpd = 1800
+switch-to-tcp-timeout = 25
+try-mtu-discovery = true
+
+cert-user-oid = 0.9.2342.19200300.100.1.1
+tls-priorities = "{{ ocserv_tls_priorities }}"
+
+auth-timeout = 240
+min-reauth-time = 300
+max-ban-score = 80
+ban-reset-time = 1200
+cookie-timeout = 300
+deny-roaming = false
+rekey-time = 172800
+rekey-method = ssl
+
+use-occtl = true
+pid-file = /var/run/ocserv.pid
+log-level = 2
+
+device = ocserv
+predictable-ips = true
+ipv4-network = {{ ocserv_ipv4_network }}
+ipv4-netmask = {{ ocserv_ipv4_netmask }}
+{% for dns in ocserv_dns_servers %}
+dns = {{ dns }}
+{% endfor %}
+
+ping-leases = false
+config-per-group = /etc/ocserv/config-per-group
+
+cisco-client-compat = true
+dtls-legacy = true
+cisco-svc-client-compat = false
+client-bypass-protocol = false
+
+camouflage = true
+camouflage_secret = "{{ ocserv_camouflage_secret }}"
